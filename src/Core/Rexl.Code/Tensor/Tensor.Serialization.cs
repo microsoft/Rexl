@@ -174,7 +174,8 @@ public sealed partial class Tensor<T> : Tensor
         }
 
         var count = deserializer.ReadI8(src);
-        deserializer.Check(countExpected == count, "Incorrect number of elements in deserialized tensor.");
+        deserializer.Check(count >= 0 && count <= int.MaxValue && countExpected == count,
+            "Incorrect number of elements in deserialized tensor.");
 
         var buf = new T[count];
         for (long i = 0; i < count; i++)

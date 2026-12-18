@@ -293,7 +293,7 @@ public abstract partial class TypeManager
                 Validation.Assert(_src.Version >= 0x00010004);
 
                 _count = _ser.ReadI8Fixed(_src);
-                CheckRead(_count >= 0);
+                CheckRead(_count >= 0 && _count <= int.MaxValue);
 
                 _bldr = BuildableSequence<TItem>.Builder.Create(_count, out _seq);
             }
@@ -365,7 +365,7 @@ public abstract partial class TypeManager
                 : base(ser, type, src, fnItem, progress, freq)
             {
                 _countItemAll = _ser.ReadI8Fixed(_src);
-                CheckRead(_countItemAll >= 0);
+                CheckRead(_countItemAll >= 0 && _countItemAll <= int.MaxValue);
                 _countChunkAll = _ser.ReadI8Fixed(_src);
                 CheckRead(_countChunkAll >= 0);
                 CheckRead(_countChunkAll <= _countItemAll);
