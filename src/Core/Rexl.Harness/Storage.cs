@@ -5,7 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -32,7 +34,12 @@ partial class SimpleHarnessBase
         {
             if (_http is null)
             {
-                var http = new HttpClient();
+                var handler = new SocketsHttpHandler
+                {
+                    AllowAutoRedirect = false,
+                    ConnectCallback = ConnectHttpAsync,
+                };
+                var http = new HttpClient(handler);
                 // Some web servers fail if the user agent isn't acceptable. This particular
                 // value works with sites we've tried (eg, wikimedia).
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; Rexl/1.0)");
@@ -41,6 +48,151 @@ partial class SimpleHarnessBase
                     http.Dispose();
             }
             return _http;
+        }
+
+        private static async ValueTask<Stream> ConnectHttpAsync(SocketsHttpConnectionContext context,
+            CancellationToken cancellationToken)
+        {
+            IPAddress[] addresses;
+            if (IPAddress.TryParse(context.DnsEndPoint.Host, out var address))
+                addresses = new[] { address };
+            else
+                addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host).ConfigureAwait(false);
+
+            if (addresses.Length == 0)
+                throw new IOException("Network destination could not be resolved.");
+
+            foreach (var candidate in addresses)
+            {
+                if (!IsPublicAddress(candidate))
+                    throw new IOException("Network destination is not publicly routable.");
+            }
+
+            foreach (var candidate in addresses)
+            {
+                var tcp = new TcpClient(candidate.AddressFamily);
+                try
+                {
+                    await tcp.ConnectAsync(candidate, context.DnsEndPoint.Port).ConfigureAwait(false);
+                    return tcp.GetStream();
+                }
+                catch
+                {
+                    tcp.Dispose();
+                    throw;
+                }
+            }
+
+            throw new IOException("Network destination could not be reached.");
+        }
+
+        private static Uri ValidateHttpUri(Link link)
+        {
+            Validation.CheckValue(link, nameof(link));
+            if (!Uri.TryCreate(link.Path, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                !string.IsNullOrEmpty(uri.UserInfo))
+            {
+                throw new IOException("Only absolute HTTP and HTTPS links without user information are allowed.");
+            }
+
+            if (!ValidateHttpLink(uri))
+                throw new IOException("Network destination is not allowed.");
+
+            return uri;
+        }
+
+        private static bool ValidateHttpLink(Uri uri)
+        {
+            if ((uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                !string.IsNullOrEmpty(uri.UserInfo))
+            {
+                return false;
+            }
+
+            IPAddress[] addresses;
+            if (IPAddress.TryParse(uri.DnsSafeHost, out var address))
+                addresses = new[] { address };
+            else
+            {
+                if (uri.IdnHost.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                    uri.IdnHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+                    uri.IdnHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                addresses = Dns.GetHostAddresses(uri.DnsSafeHost);
+            }
+
+            return addresses.Length > 0 && addresses.All(IsPublicAddress);
+        }
+
+        private static bool IsPublicAddress(IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if (IPAddress.IsLoopback(address) ||
+                address.Equals(IPAddress.Any) ||
+                address.Equals(IPAddress.IPv6Any) ||
+                address.Equals(IPAddress.IPv6Loopback) ||
+                address.Equals(IPAddress.IPv6None) ||
+                address.IsIPv6LinkLocal ||
+                address.IsIPv6Multicast ||
+                address.IsIPv6SiteLocal)
+            {
+                return false;
+            }
+
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                byte[] bytes = address.GetAddressBytes();
+                if (bytes[0] == 10 ||
+                    bytes[0] == 127 ||
+                    bytes[0] == 0 ||
+                    bytes[0] >= 224 ||
+                    (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) ||
+                    (bytes[0] == 169 && bytes[1] == 254) ||
+                    (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+                    (bytes[0] == 192 && bytes[1] == 168) ||
+                    (bytes[0] == 192 && bytes[1] == 0 && (bytes[2] == 0 || bytes[2] == 2)) ||
+                    (bytes[0] == 198 && (bytes[1] == 18 || bytes[1] == 19)) ||
+                    (bytes[0] == 198 && bytes[1] == 51 && bytes[2] == 100) ||
+                    (bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113))
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                byte[] bytes = address.GetAddressBytes();
+                if ((bytes[0] & 0xfe) == 0xfc)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static void ValidateHttpResponse(HttpRequestMessage request, HttpResponseMessage response)
+        {
+            int status = (int)response.StatusCode;
+            if (status >= 300 && status <= 399)
+            {
+                if (response.Headers.Location == null)
+                    throw new IOException("Network redirect has no destination.");
+
+                Uri location = response.Headers.Location.IsAbsoluteUri
+                    ? response.Headers.Location
+                    : new Uri(request.RequestUri, response.Headers.Location);
+                if (!ValidateHttpLink(location))
+                    throw new IOException("Network redirect destination is not allowed.");
+            }
+            else if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"HTTP request failed with status {(int)response.StatusCode}.");
+            }
         }
 
         /// <summary>
@@ -57,11 +209,13 @@ partial class SimpleHarnessBase
             switch (link.Kind)
             {
             case LinkKind.Http:
-                using (var request = new HttpRequestMessage(HttpMethod.Get, link.Path))
+                Uri uri = ValidateHttpUri(link);
+                using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
                 {
                     var response = EnsureHttp().Send(request);
                     try
                     {
+                        ValidateHttpResponse(request, response);
                         // Wrap the stream and response so the response gets disposed after the stream.
                         var res = new DisposingStream(response.Content.ReadAsStream(), response);
                         response = null;
@@ -92,8 +246,24 @@ partial class SimpleHarnessBase
             {
             case LinkKind.Http:
                 {
-                    var stream = await EnsureHttp().GetStreamAsync(link.Path).ConfigureAwait(false);
-                    return (link, stream);
+                    Uri uri = ValidateHttpUri(link);
+                    using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
+                    {
+                        var response = await EnsureHttp().SendAsync(request,
+                            HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                        try
+                        {
+                            ValidateHttpResponse(request, response);
+                            var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                            var wrapped = new DisposingStream(stream, response);
+                            response = null;
+                            return (link, wrapped);
+                        }
+                        finally
+                        {
+                            response?.Dispose();
+                        }
+                    }
                 }
             }
 
