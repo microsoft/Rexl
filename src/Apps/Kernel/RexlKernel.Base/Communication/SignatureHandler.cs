@@ -8,9 +8,7 @@ using System.Text;
 namespace Microsoft.Rexl.Kernel;
 
 /// <summary>
-/// Signature handler for creating signatures.
-/// REVIEW: We should also verify incoming signatures. Currently this just generates
-/// outgoing signature values.
+/// Signature handler for creating and verifying signatures.
 /// </summary>
 public sealed class SignatureHandler
 {
@@ -34,15 +32,45 @@ public sealed class SignatureHandler
         // This is stateful so we need to lock.
         lock (_lock)
         {
-            _gen.Initialize();
-
-            foreach (byte[] item in data)
-                _gen.TransformBlock(item, 0, item.Length, null, 0);
-
-            _gen.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-
+            byte[] hash = ComputeHash(data);
             // Convert the hash, remove '-', and map to lower case.
-            return BitConverter.ToString(_gen.Hash).Replace("-", "").ToLowerInvariant();
+            return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
         }
+    }
+
+    public bool VerifySignature(string signature, params byte[][] data)
+    {
+        if (string.IsNullOrEmpty(signature))
+            return false;
+
+        lock (_lock)
+        {
+            byte[] supplied;
+            try
+            {
+                supplied = Convert.FromHexString(signature);
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+
+            if (supplied.Length != _gen.HashSize / 8)
+                return false;
+
+            byte[] expected = ComputeHash(data);
+            return CryptographicOperations.FixedTimeEquals(supplied, expected);
+        }
+    }
+
+    private byte[] ComputeHash(params byte[][] data)
+    {
+        _gen.Initialize();
+
+        foreach (byte[] item in data)
+            _gen.TransformBlock(item, 0, item.Length, null, 0);
+
+        _gen.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        return _gen.Hash;
     }
 }

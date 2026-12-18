@@ -178,13 +178,22 @@ public sealed class Shell : ThreadedChannel
 
         try
         {
-            // REVIEW: Validate the signature? Or put it in the msg?
             string sig = _enc.GetString(frames[iframe++]);
+            byte[] hdrBytes = frames[iframe++];
+            byte[] hdrParBytes = frames[iframe++];
+            byte[] metaDataBytes = frames[iframe++];
+            byte[] contentBytes = frames[iframe++];
 
-            var hdr = FromJson<MsgHeader>(_enc.GetString(frames[iframe++]));
-            var hdrPar = FromJson<MsgHeader>(_enc.GetString(frames[iframe++]));
-            var metaData = MetadataFromJson(_enc.GetString(frames[iframe++]));
-            var content = MessageContent.FromJson(hdr.MessageType, _enc.GetString(frames[iframe++]));
+            if (!_host.Sig.VerifySignature(sig, hdrBytes, hdrParBytes, metaDataBytes, contentBytes))
+            {
+                _host.Logger.LogTop("{0}: Invalid message signature!", Name);
+                return false;
+            }
+
+            var hdr = FromJson<MsgHeader>(_enc.GetString(hdrBytes));
+            var hdrPar = FromJson<MsgHeader>(_enc.GetString(hdrParBytes));
+            var metaData = MetadataFromJson(_enc.GetString(metaDataBytes));
+            var content = MessageContent.FromJson(hdr.MessageType, _enc.GetString(contentBytes));
 
             var buffers = new List<byte[]>();
             while (iframe < frames.Count)
