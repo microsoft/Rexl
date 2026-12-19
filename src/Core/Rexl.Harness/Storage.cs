@@ -34,12 +34,7 @@ partial class SimpleHarnessBase
         {
             if (_http is null)
             {
-                var handler = new SocketsHttpHandler
-                {
-                    AllowAutoRedirect = false,
-                    ConnectCallback = ConnectHttpAsync,
-                };
-                var http = new HttpClient(handler);
+                var http = new HttpClient(CreateHttpHandler());
                 // Some web servers fail if the user agent isn't acceptable. This particular
                 // value works with sites we've tried (eg, wikimedia).
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; Rexl/1.0)");
@@ -49,6 +44,14 @@ partial class SimpleHarnessBase
             }
             return _http;
         }
+
+        protected virtual HttpMessageHandler CreateHttpHandler() => new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectCallback = ConnectHttpAsync,
+        };
+
+        protected virtual IPAddress[] ResolveHost(string host) => Dns.GetHostAddresses(host);
 
         private static async ValueTask<Stream> ConnectHttpAsync(SocketsHttpConnectionContext context,
             CancellationToken cancellationToken)
@@ -86,7 +89,7 @@ partial class SimpleHarnessBase
             throw new IOException("Network destination could not be reached.");
         }
 
-        private static Uri ValidateHttpUri(Link link)
+        private Uri ValidateHttpUri(Link link)
         {
             Validation.CheckValue(link, nameof(link));
             if (!Uri.TryCreate(link.Path, UriKind.Absolute, out var uri) ||
@@ -102,7 +105,7 @@ partial class SimpleHarnessBase
             return uri;
         }
 
-        private static bool ValidateHttpLink(Uri uri)
+        private bool ValidateHttpLink(Uri uri)
         {
             if ((uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
                 !string.IsNullOrEmpty(uri.UserInfo))
@@ -121,7 +124,7 @@ partial class SimpleHarnessBase
                 {
                     return false;
                 }
-                addresses = Dns.GetHostAddresses(uri.DnsSafeHost);
+                addresses = ResolveHost(uri.DnsSafeHost);
             }
 
             return addresses.Length > 0 && addresses.All(IsPublicAddress);
@@ -175,7 +178,7 @@ partial class SimpleHarnessBase
             return true;
         }
 
-        private static void ValidateHttpResponse(HttpRequestMessage request, HttpResponseMessage response)
+        private void ValidateHttpResponse(HttpRequestMessage request, HttpResponseMessage response)
         {
             int status = (int)response.StatusCode;
             if (status >= 300 && status <= 399)
