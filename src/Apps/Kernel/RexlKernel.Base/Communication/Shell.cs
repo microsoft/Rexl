@@ -56,7 +56,14 @@ public sealed class Shell : ThreadedChannel
 
     protected override void DoOne()
     {
-        if (!TryGetMessage(out Message msg))
+        List<byte[]> frames = null;
+        if (_sock.TryReceiveMultipartBytes(new TimeSpan(10000), ref frames, 7))
+            ProcessFrames(frames);
+    }
+
+    internal void ProcessFrames(List<byte[]> frames)
+    {
+        if (!TryGetMessage(frames, out Message msg))
             return;
 
         string kind = msg.Header.MessageType;
@@ -134,18 +141,12 @@ public sealed class Shell : ThreadedChannel
         return JsonSerializer.Deserialize<T>(json, Common.SerializerOptions);
     }
 
-    private bool TryGetMessage(out Message msg)
+    private bool TryGetMessage(List<byte[]> frames, out Message msg)
     {
         // See http://ipython.org/ipython-doc/dev/development/messaging.html#the-wire-protocol for details.
 
         msg = null;
 
-        List<byte[]> frames = null;
-        if (!_sock.TryReceiveMultipartBytes(new TimeSpan(10000), ref frames, 7))
-        {
-            msg = null;
-            return false;
-        }
         Validation.AssertValue(frames);
 
         LogLevel lvl = LogLevel.Low;
@@ -178,13 +179,22 @@ public sealed class Shell : ThreadedChannel
 
         try
         {
-            // REVIEW: Validate the signature? Or put it in the msg?
             string sig = _enc.GetString(frames[iframe++]);
+            byte[] hdrBytes = frames[iframe++];
+            byte[] hdrParBytes = frames[iframe++];
+            byte[] metaDataBytes = frames[iframe++];
+            byte[] contentBytes = frames[iframe++];
 
-            var hdr = FromJson<MsgHeader>(_enc.GetString(frames[iframe++]));
-            var hdrPar = FromJson<MsgHeader>(_enc.GetString(frames[iframe++]));
-            var metaData = MetadataFromJson(_enc.GetString(frames[iframe++]));
-            var content = MessageContent.FromJson(hdr.MessageType, _enc.GetString(frames[iframe++]));
+            if (!_host.Sig.VerifySignature(sig, hdrBytes, hdrParBytes, metaDataBytes, contentBytes))
+            {
+                _host.Logger.LogTop("{0}: Invalid message signature!", Name);
+                return false;
+            }
+
+            var hdr = FromJson<MsgHeader>(_enc.GetString(hdrBytes));
+            var hdrPar = FromJson<MsgHeader>(_enc.GetString(hdrParBytes));
+            var metaData = MetadataFromJson(_enc.GetString(metaDataBytes));
+            var content = MessageContent.FromJson(hdr.MessageType, _enc.GetString(contentBytes));
 
             var buffers = new List<byte[]>();
             while (iframe < frames.Count)
