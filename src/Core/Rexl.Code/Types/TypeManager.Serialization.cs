@@ -2017,7 +2017,7 @@ public abstract partial class TypeManager
                 // Version 0x00010004 changed the count to long.
                 var pre0004 = src.Version <= 0x00010003;
                 long count = pre0004 ? ReadI4(src) : ReadI8Fixed(src);
-                CheckRead(count >= 0);
+                CheckRead(count >= 0 && count <= int.MaxValue);
 
                 items = new TItem[count];
                 for (long i = 0; i < count; i++)
