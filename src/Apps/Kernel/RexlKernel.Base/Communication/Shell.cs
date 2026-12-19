@@ -56,7 +56,14 @@ public sealed class Shell : ThreadedChannel
 
     protected override void DoOne()
     {
-        if (!TryGetMessage(out Message msg))
+        List<byte[]> frames = null;
+        if (_sock.TryReceiveMultipartBytes(new TimeSpan(10000), ref frames, 7))
+            ProcessFrames(frames);
+    }
+
+    internal void ProcessFrames(List<byte[]> frames)
+    {
+        if (!TryGetMessage(frames, out Message msg))
             return;
 
         string kind = msg.Header.MessageType;
@@ -134,18 +141,12 @@ public sealed class Shell : ThreadedChannel
         return JsonSerializer.Deserialize<T>(json, Common.SerializerOptions);
     }
 
-    private bool TryGetMessage(out Message msg)
+    private bool TryGetMessage(List<byte[]> frames, out Message msg)
     {
         // See http://ipython.org/ipython-doc/dev/development/messaging.html#the-wire-protocol for details.
 
         msg = null;
 
-        List<byte[]> frames = null;
-        if (!_sock.TryReceiveMultipartBytes(new TimeSpan(10000), ref frames, 7))
-        {
-            msg = null;
-            return false;
-        }
         Validation.AssertValue(frames);
 
         LogLevel lvl = LogLevel.Low;
